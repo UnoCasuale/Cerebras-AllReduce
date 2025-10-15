@@ -1,0 +1,85 @@
+//parametri per la mem copy
+param memcpy_params : comptime_struct;
+//parametri per le collettive
+param c2d_params: comptime_struct;
+
+//dimensione dell'array su cui fare la reduce
+param len : i16;
+//dimensione del layout
+param dim_lay : i16;
+//idendificatore del core
+param pe_id: i16;
+
+//per terminare il programma
+const exit_task_id: local_task_id = @get_local_task_id(9);
+
+//task id
+const finito_broadcast_task_id: local_task_id = @get_local_task_id(14);
+
+//modulo per la comunicazione di colletive due dimenzionali
+const mpi_x = @import_module("<collectives_2d/pe>", .{ .dim_params = c2d_params.x });
+
+//modulo per la memcpy
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+//varibili su cui fare la reduce
+var x: [len]f32;
+
+//definisco un DSD per accedere alla variabile su cui fare la reduce
+var x_dsd = @get_dsd(mem1d_dsd, .{.base_address = &x, .extent = len});
+
+//puntatore per la comunicazione con l'host
+var x_ptr: [*]f32 = &x;
+
+//conto quante volte faccio la chiamata, per ottimizzazioni come la dichiarazione di variabili
+var task_x_state: u16 = 0;
+
+//puntatori alla variabile che voglio utilizzare castati al tipo u32
+var send_buf = @ptrcast([*]u32, &x);
+var recv_buf = @ptrcast([*]u32, &x);
+//funzione che chiamo per effetturar ela broadcast
+fn task_x() void {
+   switch (task_x_state) {
+      0 => {
+         mpi_x.init();
+         if (mpi_x.pe_id == 0) {
+            mpi_x.broadcast(0, send_buf, len, finito_broadcast_task_id);
+         } else {
+            mpi_x.broadcast(0, recv_buf, len, finito_broadcast_task_id);
+         }
+         task_x_state += 1;
+      },
+      1 => {
+         if (mpi_x.pe_id == 0) {
+            mpi_x.broadcast(0, send_buf, len, finito_broadcast_task_id);
+         } else {
+            mpi_x.broadcast(0, recv_buf, len, finito_broadcast_task_id);
+         }
+         task_x_state += 1;
+      },
+      else => {
+         // WARNING: the user must unblock cmd color for every PE
+         sys_mod.unblock_cmd_stream();
+         return;
+      }
+   }
+}
+
+fn compute() void{
+    task_x();
+}
+
+task terminato() void{
+    @activate(exit_task_id);
+}
+
+task exit_task() void{
+    sys_mod.unblock_cmd_stream();
+}
+
+comptime{
+    @bind_local_task(exit_task, exit_task_id);
+
+    @export_symbol(x_ptr, "x");
+    @export_symbol(compute);
+}

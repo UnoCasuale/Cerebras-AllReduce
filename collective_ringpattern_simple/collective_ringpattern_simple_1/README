@@ -1,0 +1,3 @@
+In questa versione la reduce è completamente implementata fino che il vialotre ritorna nell pe iniziale
+NON VIENE GARANTITO CHE IL VALORE x DI OGNI VARIABILE NON VENGA CAMBIATO, ma solo che il 
+valore x del pe di partenza contenga il risultato

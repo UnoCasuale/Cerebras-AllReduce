@@ -1,0 +1,114 @@
+param memcpy_params : comptime_struct;
+
+//numero di pe presenti
+param dim_lay: i16;
+
+//numeri di elemetnti da trasferire
+param len: i16;
+
+//identificatore del corrente pe
+param pe_id: i16;
+
+//colori per la comunicazione
+param send_color: color;
+param recv_color: color;
+
+//buffer associati ai colori
+const send_color_oq = @get_output_queue(2);
+const recv_color_iq = @get_input_queue(3);
+
+//id associato all'operazione da compiere
+const exit_task_id: local_task_id = @get_local_task_id(9);
+const send_task_id: local_task_id = @get_local_task_id(10);
+const send_neutral_task_id: local_task_id = @get_local_task_id(11);
+const iteration_task_id: local_task_id = @get_local_task_id(12);
+
+//id dei data task
+const recv_task_id: data_task_id = @get_data_task_id(recv_color);
+
+//modulo che mi permette di effettuare la memcpy
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+//definisco la variabile su cui fare la reduce
+var x: [len]f32;
+var sup: [len]f32;
+
+//definisco un DSD per accedere alla variabile su cui fare la reduce
+var x_dsd = @get_dsd(mem1d_dsd, .{ .base_address = &x, .extent = len});
+var sup_dsd = @get_dsd(mem1d_dsd, .{ .base_address = &sup, .extent = len});
+
+//puntatore per comunicare il suo valore con l'host
+var x_ptr: [*]f32 = &x;
+
+const out_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_color, .extent = len,
+        .output_queue = send_color_oq
+    });
+
+task send() void{
+    @fmovs(out_dsd, x_dsd, .{.async = true, .activate = exit_task_id});
+}
+
+task send_neutral() void{
+    @fmovs(out_dsd, sup_dsd, .{.async = true});
+}
+
+var num_recv: i16 = 0;
+
+task receive(x_in: f32) void{
+    sup[num_recv] = x_in;
+    num_recv +=1;
+
+    if(num_recv ==len){
+        num_recv =0;
+        if(pe_id % ind_it != 0){
+            @activate(send_neutral_task_id);
+        }else{
+            @fadds(x_dsd, x_dsd, sup_dsd);
+            ind_it *=2;
+
+            if(ind_it <= dim_lay){
+                @activate(iteration_task_id);
+            }else{
+                @activate(exit_task_id);
+            }
+        }
+    }
+}
+
+var ind_it:i16;
+task iteration() void{
+    if((pe_id % (ind_it/2) == 0) and (pe_id %ind_it != 0)){
+        @activate(send_task_id);
+    }
+}
+
+fn reduce() void{
+    ind_it = 2;
+    @activate(iteration_task_id);
+}
+
+fn compute() void{
+    //@activate(exit_task_id);
+    reduce();
+}
+
+task exit_task() void{
+    sys_mod.unblock_cmd_stream();
+}
+
+comptime{
+    //per far leggere l'output
+    @bind_local_task(exit_task, exit_task_id);
+
+    @bind_local_task(send, send_task_id);
+    @bind_local_task(send_neutral, send_neutral_task_id);
+
+    @bind_local_task(iteration, iteration_task_id);
+
+    //binding data
+    @bind_data_task(receive, recv_task_id);
+
+    @export_symbol(x_ptr, "x");
+    @export_symbol(compute);
+}

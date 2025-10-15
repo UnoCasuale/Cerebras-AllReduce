@@ -1,0 +1,218 @@
+//parametri per la mem copy
+param memcpy_params : comptime_struct;
+
+//dimensione dell'array su cui fare la reduce
+param len : i16;
+//dimensione del layout
+param dim_lay : i16;
+//idendificatore del core
+param pe_id: i16;
+//id del cechio virtuale
+const v_id: i16 = if(pe_id%2 != 0) dim_lay - pe_id + (pe_id-1)/2 else pe_id/2;
+const v_id_f: f32 = @as(f32, v_id);
+
+//colori per la comunicazione
+param recv_lx_color : color;
+param send_lx_color : color;
+param recv_rx_color : color;
+param send_rx_color : color;
+
+//code associate ai colori
+const recv_lx_color_iq = @get_input_queue(0);
+const send_lx_color_oq = @get_output_queue(1);
+const recv_rx_color_iq = @get_input_queue(2);
+const send_rx_color_oq = @get_output_queue(3);
+
+const exit_task_id: local_task_id = @get_local_task_id(9);
+
+//task id
+const completed_task_id: local_task_id = @get_local_task_id(10);
+const all_reduce_task_id: local_task_id = @get_local_task_id(13);
+
+//data task id
+const recv_lx_task_id : data_task_id = @get_data_task_id(recv_lx_color);
+const recv_rx_task_id : data_task_id = @get_data_task_id(recv_rx_color);
+
+//modulo per la memcpy
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+//varibili su cui fare la reduce
+var x: [len]f32;
+var tmp: [len+1]f32;
+var sup_lx: [len+1]f32;
+var sup_rx: [len+1]f32;
+
+//definisco un DSD per accedere alla variabile su cui fare la reduce
+var x_dsd = @get_dsd(mem1d_dsd, .{.base_address = &x, .extent = len});
+var tmp_dsd = @get_dsd(mem1d_dsd, .{.base_address = &tmp, .extent = len+1});
+var sup_lx_dsd = @get_dsd(mem1d_dsd, .{.base_address = &sup_lx, .extent = len+1});
+var sup_rx_dsd = @get_dsd(mem1d_dsd, .{.base_address = &sup_rx, .extent = len+1});
+
+//puntatore per la comunicazione con l'host
+var x_ptr: [*]f32 = &x;
+
+var num_recv_lx: i16 = 0;
+var num_recv_rx: i16 = 0;
+
+//recive lx
+task recv_lx(x_in: f32) void{
+    sup_lx[num_recv_lx] = x_in;
+    num_recv_lx +=1;
+
+    if(num_recv_lx ==len){
+        num_recv_lx =0;
+        if(sup_lx[0] == v_id_f){
+            @fadds(tmp_dsd, tmp_dsd, sup_lx_dsd);
+            @activate(completed_task_id);
+        }else{
+            if(pe_id != dim_lay-1){
+                forword_rx();
+            }else{
+                //non mi piace perche potrebbe andare in contrasto con altro
+                @fmovs(sup_rx_dsd, sup_lx_dsd);
+                forword_lx();
+            }
+        }
+    }
+}
+
+//recive rx
+task recv_rx(x_in: f32) void{
+    sup_rx[num_recv_rx] = x_in;
+    num_recv_rx +=1;
+
+    if(num_recv_rx ==len){
+        num_recv_rx =0;
+        if(sup_rx[0] == v_id_f){
+            @fadds(tmp_dsd, tmp_dsd, sup_rx_dsd);
+            @activate(completed_task_id);
+        }else{
+            if(pe_id != 0){
+                forword_lx();
+            }else{
+                //non mi piace perche potrebbe andare in contrasto con altro
+                @fmovs(sup_lx_dsd, sup_rx_dsd);
+                forword_rx();
+            }
+        }
+    }
+}
+
+const out_lx_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_lx_color, .extent = len+1,
+        .output_queue = send_lx_color_oq
+});
+
+const out_rx_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_rx_color, .extent = len+1,
+        .output_queue = send_rx_color_oq
+});
+
+fn send_lx() void{
+    tmp[0] =  @as(f32,(v_id + p) % dim_lay);
+    @fmovs(out_lx_dsd, tmp_dsd, .{.async = true});
+}
+
+fn send_rx() void{
+    tmp[0] =  @as(f32,(v_id + p) % dim_lay);
+    @fmovs(out_rx_dsd, tmp_dsd, .{.async = true});
+}
+
+fn forword_rx() void{
+    @fmovs(out_rx_dsd, sup_lx_dsd, .{.async = true});
+}
+
+fn forword_lx() void{
+    @fmovs(out_lx_dsd, sup_rx_dsd, .{.async = true});
+}
+
+var counter: i16 = 2;
+var p: i16 = if(v_id%2 == 0) 1 else -1;
+
+fn compute() void{
+    //var a: f32 = @as(f32,v_id);
+    pack();
+    if( v_id == 1 or v_id == 3 or v_id == 6 or v_id == 4){
+
+    }else{
+        @activate(completed_task_id);
+    }
+    @activate(all_reduce_task_id);
+}
+
+//da controllare
+fn next() void{
+    if(v_id %2 == 0){
+        if(p>0){
+            p -= counter;
+        }else{
+            p += counter;
+        }
+    }else{
+        if(p<0){
+            p+= counter;
+        }else{
+            p-= counter;
+        }
+    }
+    counter *= 2;
+}
+
+fn pack() void{
+    for(@range(i16, len)) |i|{
+        tmp[i+1] = x[i];
+    }
+}
+
+fn unpack() void{
+    for(@range(i16, len)) |i|{
+        x[i] = tmp[i+1];
+    }
+}
+
+task all_reduce() void{
+    if(pe_id%2 == 0){
+        //fisicamente pari
+        if(v_id%2==0){
+            //invio destra
+            send_rx();
+        }else{
+            //invio sinistra
+            //send_lx();
+        }
+    }else{
+        //fisicamente dispari
+        if(v_id%2==0){
+            //invio sinistra
+            //send_lx();
+        }else{
+            //invio a destra
+            send_rx();
+        }
+    }
+}
+
+task completed() void{
+    unpack();
+    @activate(exit_task_id);
+}
+
+task exit_task() void{
+    sys_mod.unblock_cmd_stream();
+}
+
+comptime{
+    @bind_local_task(exit_task, exit_task_id);
+
+    //da fare tutti
+    //local
+    @bind_local_task(completed, completed_task_id);
+    @bind_local_task(all_reduce, all_reduce_task_id);
+
+    //data
+    @bind_data_task(recv_lx, recv_lx_task_id);
+    @bind_data_task(recv_rx, recv_rx_task_id);
+
+    @export_symbol(x_ptr, "x");
+    @export_symbol(compute);
+}

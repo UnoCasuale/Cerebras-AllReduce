@@ -1,0 +1,5 @@
+Ottimizzazione ultimo send, non fargli fare avanti e indietro enll' ultimo nodo
+Con broadcast da libreria
+
+cslc layout.csl --fabric-dims=15,3 --fabric-offsets=4,1 --params=len:5 --memcpy --channels=1 -o out
+cs_python run.py --name out

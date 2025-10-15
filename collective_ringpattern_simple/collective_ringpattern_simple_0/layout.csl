@@ -1,0 +1,37 @@
+//definisco la dimenzione della griglia
+param len: i16;
+
+const blu: color = @get_color(0);
+const viola: color = @get_color(1);
+
+//definisco la grandezza griglia per la memcpy
+const memcpy = @import_module("<memcpy/get_params>", .{
+    .width = 3,
+    .height = 1,
+});
+
+layout{
+    //le coordinate vengono sempre definite colonna-riga
+    @set_rectangle(3, 1);
+
+    for(@range(i16, 3)) |i|{
+        @set_tile_code(i, 0, "pe_program.csl", .{
+            .memcpy_params = memcpy.get_params(i), 
+            .pe_id = i,
+            .recv_color = if(i%2 ==0) blu else viola,
+            .send_color = if(i%2 ==0) viola else blu,
+            .len = len
+        });
+
+        if(i%2==0){
+            @set_color_config(i, 0, blu, .{.routes=.{.rx = .{WEST}, .tx = .{RAMP}}});
+            @set_color_config(i, 0, viola, .{.routes=.{.rx = .{RAMP}, .tx = .{EAST}}});
+        }else{
+            @set_color_config(i, 0, blu, .{.routes = .{ .rx = .{RAMP}, .tx = .{EAST} }});
+            @set_color_config(i, 0, viola, .{.routes = .{ .rx = .{WEST}, .tx = .{RAMP} }});
+        }
+    }
+
+    @export_name("x", [*]f32, true);
+    @export_name("compute", fn()void);
+}

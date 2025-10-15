@@ -1,0 +1,84 @@
+//parametri per la mem copy
+param memcpy_params : comptime_struct;
+
+//dimensione dell'array su cui fare la reduce
+param len : i16;
+//dimensione del layout
+param dim_lay : i16;
+//idendificatore del core
+param pe_id: i16;
+
+//colori per la comunicazione
+param recv_lx_color : color;
+param send_lx_color : color;
+param recv_rx_color : color;
+param send_rx_color : color;
+
+//code associate ai colori
+const recv_lx_color_iq = @get_input_queue(0);
+const send_lx_color_oq = @get_output_queue(1);
+const recv_rx_color_iq = @get_input_queue(2);
+const send_rx_color_oq = @get_output_queue(3);
+
+const exit_task_id: local_task_id = @get_local_task_id(9);
+
+//task id
+
+//data task id
+
+//modulo per la memcpy
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+//varibili su cui fare la reduce
+var x: [len]f32;
+var sup_lx: [len]f32;
+var sup_rx: [len]f32;
+
+//definisco un DSD per accedere alla variabile su cui fare la reduce
+var x_dsd = @get_dsd(mem1d_dsd, .{.base_address = &x, .extent = len});
+var sup_lx_dsd = @get_dsd(mem1d_dsd, .{.base_address = &sup_lx, .extent = len});
+var sup_rx_dsd = @get_dsd(mem1d_dsd, .{.base_address = &sup_rx, .extent = len});
+
+//puntatore per la comunicazione con l'host
+var x_ptr: [*]f32 = &x;
+
+var num_recv_lx: i16 = 0;
+var num_recv_rx: i16 = 0;
+
+//recive lx
+
+//recive rx
+
+const out_lx_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_lx_color, .extent = len,
+        .output_queue = send_lx_color_oq
+});
+
+const out_rx_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_rx_color, .extent = len,
+        .output_queue = send_rx_color_oq
+});
+
+//send lx
+
+//send rx
+
+fn compute() void{
+
+}
+
+task exit_task() void{
+    sys_mod.unblock_cmd_stream();
+}
+
+comptime{
+    @bind_local_task(exit_task, exit_task_id);
+
+    //da fare tutti
+    //local
+
+    //data
+
+    @export_symbol(x_ptr, "x");
+    @export_symbol(compute);
+}

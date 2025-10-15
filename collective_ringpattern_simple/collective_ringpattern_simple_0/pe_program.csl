@@ -1,0 +1,79 @@
+param memcpy_params : comptime_struct;
+
+//salvo la dimenzione della matrice
+param len : i16;
+
+//mi servirà per capire in che posizione della matrice sono
+param pe_id: i16;
+
+//definisco il colore per la comunicazione
+param send_color : color;
+param recv_color : color;
+
+//definisco le code che devono essere associate al colore
+const send_color_oq = @get_output_queue(2);
+const recv_color_iq = @get_input_queue(3);
+
+//codice che viene inviato quando l'eseguzione è completata
+const exit_task_id: local_task_id = @get_local_task_id(9);
+const send_task_id: local_task_id = @get_local_task_id(10);
+
+const recv_task_id: data_task_id = @get_data_task_id(recv_color);
+
+//modulo che mi permette di effettuare la memcpy
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+//definisco la variabile su cui fare la reduce
+var x: [len]f32;
+
+//definisco un DSD per accedere alla variabile su cui fare la reduce
+var x_dsd = @get_dsd(mem1d_dsd, .{ .base_address = &x, .extent = len});
+
+//puntatore per comunicare il suo valore con l'host
+var x_ptr: [*]f32 = &x;
+
+task send() void{
+    const out_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_color, .extent = len,
+        .output_queue = send_color_oq
+    });
+
+    @fmovs(out_dsd, x_dsd, .{.async = true, .activate = exit_task_id});
+}
+
+var num_recv: i16 =0;
+
+task receive(x_in: f32) void{
+    x[num_recv] = x_in;
+
+    num_recv += 1;
+    if(num_recv == len){
+        if(pe_id ==2){
+            @activate(exit_task_id);
+        }else{
+            @activate(send_task_id);
+        }
+    }    
+}
+
+fn compute() void{
+    if(pe_id == 0){
+        @activate(send_task_id);
+    }
+}
+
+task exit_task() void{
+    sys_mod.unblock_cmd_stream();
+}
+
+comptime{
+    @bind_local_task(exit_task, exit_task_id);
+    @bind_local_task(send, send_task_id);
+
+    @bind_data_task(receive, recv_task_id);
+
+    @export_symbol(x_ptr, "x");
+    @export_symbol(compute);
+}
+
+

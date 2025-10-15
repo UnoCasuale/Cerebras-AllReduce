@@ -1,0 +1,220 @@
+//parametri per la mem copy
+param memcpy_params : comptime_struct;
+//parametri per le collettive
+param c2d_params: comptime_struct;
+
+//dimensione dell'array su cui fare la reduce
+param len : i16;
+//dimensione del layout
+param dim_lay : i16;
+//idendificatore del core
+param pe_id: i16;
+//id del cechio virtuale
+const v_id: i16 = if(pe_id%2 != 0) dim_lay - pe_id + (pe_id-1)/2 else pe_id/2;
+
+//colori per la comunicazione
+param recv_lx_color : color;
+param send_lx_color : color;
+param recv_rx_color : color;
+param send_rx_color : color;
+
+//code associate ai colori
+const recv_lx_color_iq = @get_input_queue(0);
+const send_lx_color_oq = @get_output_queue(1);
+const recv_rx_color_iq = @get_input_queue(2);
+const send_rx_color_oq = @get_output_queue(3);
+
+//local task
+const exit_task_id: local_task_id = @get_local_task_id(9);
+
+const completed_task_id : local_task_id = @get_local_task_id(10);
+const all_reduce_task_id : local_task_id = @get_local_task_id(11);
+
+const send_rx_task_id: local_task_id = @get_local_task_id(12);
+const send_lx_task_id: local_task_id = @get_local_task_id(13);
+
+const forword_rx_task_id: local_task_id = @get_local_task_id(14);
+const forword_lx_task_id: local_task_id = @get_local_task_id(15);
+
+//data task
+const recv_lx_task_id : data_task_id = @get_data_task_id(recv_lx_color);
+const recv_rx_task_id : data_task_id = @get_data_task_id(recv_rx_color);
+
+//modulo per la comunicazione di colletive due dimenzionali
+const mpi_x = @import_module("<collectives_2d/pe>", .{ .dim_params = c2d_params.x });
+
+//modulo per la memcpy
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+//varibili su cui fare la reduce
+var x: [len]f32;
+var sup_lx: [len]f32;
+var sup_rx: [len]f32;
+
+//contatore per la reduce
+var counter : i16 = 2;
+//flag 
+var inviato: i16 = 0;
+
+//definisco un DSD per accedere alla variabile su cui fare la reduce
+var x_dsd = @get_dsd(mem1d_dsd, .{.base_address = &x, .extent = len});
+var sup_lx_dsd = @get_dsd(mem1d_dsd, .{.base_address = &sup_lx, .extent = len});
+var sup_rx_dsd = @get_dsd(mem1d_dsd, .{.base_address = &sup_rx, .extent = len});
+
+//puntatore per la comunicazione con l'host
+var x_ptr: [*]f32 = &x;
+
+var num_recv_lx: i16 = 0;
+var num_recv_rx: i16 = 0;
+
+//recive
+
+task recv_lx(x_in: f32) void{
+    sup_lx[num_recv_lx] = x_in;
+    num_recv_lx +=1;
+
+    if(num_recv_lx ==len){
+        num_recv_lx =0;
+        if(pe_id %2 == 0){
+            if(v_id%2 ==0){
+                //si vedra, realisticamente inoltro
+                @activate(forword_rx_task_id);
+            }else{
+                if(inviato == 0){
+                    //elaboro
+                    @fadds(x_dsd, sup_lx_dsd, x_dsd);
+                    counter*= 2;
+                    if(v_id % counter == (counter/2)-1){
+                        //invio sinistra
+                        @activate(send_rx_task_id);
+                    }
+                }else{
+                    @activate(forword_rx_task_id);
+                }                
+            }
+        }else{
+            //fisicamente dispari
+            //ultimo
+            if(pe_id == dim_lay-1){
+                //inoltro a sinistra
+                @fmovs(sup_rx_dsd, sup_lx_dsd);
+                @activate(forword_lx_task_id);
+            }else{
+                //inoltro destra
+                @activate(forword_rx_task_id);
+            }
+        }
+    }
+}
+
+task recv_rx(x_in: f32) void{
+    sup_rx[num_recv_rx] = x_in;
+    num_recv_rx +=1;
+
+    if(num_recv_rx ==len){
+        num_recv_rx =0;
+        if(pe_id %2 == 0){
+            //inoltro sinistra
+            @activate(forword_lx_task_id);
+        }else{
+            //fisicamente dispari
+            if(v_id%2 ==0){
+                //si vedra realisticamente inoltro
+                @activate(forword_lx_task_id);
+            }else{
+                if(inviato ==0 ){
+                    //elaboro
+                    @fadds(x_dsd, sup_rx_dsd, x_dsd);
+                    counter*= 2;
+                    //controllo ultimo
+                    if(counter > dim_lay){
+                        mpi_x.init();
+                        var send_buf = @ptrcast([*]u32, &x);
+                        mpi_x.broadcast(1, send_buf, len, exit_task_id);
+                        //@activate(completed_task_id);
+                    }else if(v_id % counter == (counter/2)-1){
+                        //invio sinistra
+                        @activate(send_lx_task_id);
+                    }
+                }else{
+                    @activate(forword_lx_task_id);
+                }
+            }
+        }
+    }
+}
+
+//send
+
+const out_lx_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_lx_color, .extent = len,
+        .output_queue = send_lx_color_oq
+});
+
+task send_lx() void{
+    inviato = 1;
+    @fmovs(out_lx_dsd, x_dsd, .{.async = true, .activate = completed_task_id});
+}
+
+task forword_lx() void{
+    @fmovs(out_lx_dsd, sup_rx_dsd, .{.async = true});
+}
+
+const out_rx_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_rx_color, .extent = len,
+        .output_queue = send_rx_color_oq
+});
+
+task send_rx() void{
+    inviato =1;
+    @fmovs(out_rx_dsd, x_dsd, .{.async = true, .activate = completed_task_id});
+}
+
+task forword_rx() void{
+    @fmovs(out_rx_dsd, sup_lx_dsd, .{.async = true});
+}
+
+fn compute() void{
+    @activate(all_reduce_task_id);
+}
+
+task completed() void{
+    mpi_x.init();
+    var recv_buf = @ptrcast([*]u32, &x);
+    mpi_x.broadcast(1, recv_buf, len, exit_task_id);
+}
+
+task all_reduce() void{
+    counter = 2;
+    if(v_id%counter==0){
+        if(pe_id %2 ==0){
+            @activate(send_rx_task_id);
+        }else{
+            @activate(send_lx_task_id);
+        }
+    }
+}
+
+task exit_task() void{
+    sys_mod.unblock_cmd_stream();
+}
+
+comptime{
+    @bind_local_task(exit_task, exit_task_id);
+
+    @bind_local_task(all_reduce, all_reduce_task_id);
+    @bind_local_task(completed, completed_task_id);
+
+    //da fare tutti
+    @bind_local_task(send_rx, send_rx_task_id);
+    @bind_local_task(send_lx, send_lx_task_id);
+
+    @bind_local_task(forword_rx, forword_rx_task_id);
+    @bind_local_task(forword_lx, forword_lx_task_id);
+
+    @bind_data_task(recv_lx, recv_lx_task_id);
+    @bind_data_task(recv_rx, recv_rx_task_id);
+
+    @export_symbol(x_ptr, "x");
+    @export_symbol(compute);
+}

@@ -1,0 +1,55 @@
+//definisco la lunghezza dell'array da condividere
+param len: i16;
+//definisco la grandezza del layout per cambiare tutte le dimensioni più velocemente
+const dim_lay: i16 = 64;
+
+//colori per la comunicazione
+const rosso: color = @get_color(0);
+const blu: color = @get_color(1);
+
+const bianco: color = @get_color(2);
+const nero: color = @get_color(3);
+
+//definisco la grandezza della griglia per la memcpy
+const memcpy = @import_module("<memcpy/get_params>", .{
+    .width = dim_lay,
+    .height =1,
+});
+
+//definisco il layout che conterrà i pe
+layout{
+    //le coordinane sono espresse in colonna-riga
+    @set_rectangle(dim_lay,   1);
+
+    for(@range(i16, dim_lay)) |i|{
+        @set_tile_code(i, 0, "pe_program.csl", .{
+        .memcpy_params = memcpy.get_params(i), 
+        .pe_id = i,
+        .dim_lay = dim_lay,
+        .send_color = if(i%2 == 0) rosso else blu,
+        .recv_color = if(i%2 == 0) blu else rosso,
+        .send_b_color = if(i%2 == 0) nero else bianco,
+        .recv_b_color = if(i%2 == 0) bianco else nero,
+        .len = len
+    });
+
+    //da controllare
+    if(i%2 == 0){
+        @set_color_config(i, 0, rosso, .{.routes=.{.rx = .{RAMP}, .tx = .{WEST}}});
+        @set_color_config(i, 0, blu, .{.routes=.{.rx = .{EAST}, .tx = .{RAMP}}});
+
+        @set_color_config(i, 0, nero, .{.routes=.{.rx = .{RAMP}, .tx = .{EAST}}});
+        @set_color_config(i, 0, bianco, .{.routes=.{.rx = .{WEST}, .tx = .{RAMP}}});
+    }else{
+        @set_color_config(i, 0, rosso, .{.routes=.{.rx = .{EAST}, .tx = .{RAMP}}});
+        @set_color_config(i, 0, blu, .{.routes=.{.rx = .{RAMP}, .tx = .{WEST}}});
+
+        @set_color_config(i, 0, nero, .{.routes=.{.rx = .{WEST}, .tx = .{RAMP}}});
+        @set_color_config(i, 0, bianco, .{.routes=.{.rx = .{RAMP}, .tx = .{EAST}}});
+    }
+    }
+
+    @export_name("x", [*]f32, true);
+    @export_name("compute", fn()void);
+    @export_name("time_buf_u16", [*]u32, true);
+}

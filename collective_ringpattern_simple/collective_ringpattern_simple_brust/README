@@ -1,0 +1,6 @@
+In questa versione i messaggi vengono mandati da sinistra a destra con lunghezza infinita
+Dimenzione da cambiare nel codice
+Broadcast manuale
+
+cslc layout.csl --fabric-dims=15,3 --fabric-offsets=4,1 --params=len:5,burst:1 --memcpy --channels=1 -o out
+cs_python run.py --name out

@@ -1,0 +1,198 @@
+param memcpy_params : comptime_struct;
+
+var start_point: i16;
+var operation: i16;
+var perform_task: local_task_id;
+var exit_state: i16;
+
+//da introdurre a tempo di compilazione
+var lunghezza_pe: i16=5;
+
+//salvo la dimenzione della matrice
+param len : i16;
+
+//mi servirà per capire in che posizione della matrice sono
+param pe_id: i16;
+
+//definisco il colore per la comunicazione
+param send_color : color;
+param recv_color : color;
+//colori per la comunicazione nel senso opposto
+param back_recv_color : color;
+param back_send_color : color;
+
+//definisco le code che devono essere associate al colore
+const send_color_oq = @get_output_queue(2);
+const recv_color_iq = @get_input_queue(3);
+//associo le code ai colori nel verso opposto
+const back_recv_color_iq = @get_input_queue(4);
+const back_send_color_oq = @get_output_queue(5);
+
+//codice che viene inviato quando l'eseguzione è completata
+const null: local_task_id = @get_local_task_id(12);
+const op_finita_task_id: local_task_id = @get_local_task_id(13);
+
+const exit_task_id: local_task_id = @get_local_task_id(9);
+const send_task_id: local_task_id = @get_local_task_id(10);
+const back_send_task_id: local_task_id = @get_local_task_id(11);
+
+const recv_task_id: data_task_id = @get_data_task_id(recv_color);
+const back_recv_task_id: data_task_id = @get_data_task_id(back_recv_color);
+
+//modulo che mi permette di effettuare la memcpy
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+//definisco la variabile su cui fare la reduce
+var x: [len]f32;
+var back_sup: [len]f32;
+
+//definisco un DSD per accedere alla variabile su cui fare la reduce
+var x_dsd = @get_dsd(mem1d_dsd, .{ .base_address = &x, .extent = len});
+var back_sup_dsd = @get_dsd(mem1d_dsd, .{ .base_address=&back_sup, .extent = len});
+
+//puntatore per comunicare il suo valore con l'host
+var x_ptr: [*]f32 = &x;
+
+task send() void{
+    const out_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = send_color, .extent = len,
+        .output_queue = send_color_oq
+    });
+
+    if(pe_id<start_point){
+        if(exit_state ==1){
+            @fmovs(out_dsd, x_dsd, .{.async = true, .activate = exit_task_id});
+        }else{
+            @fmovs(out_dsd, x_dsd, .{.async = true, .activate = perform_task});
+        }
+    }else{
+        @fmovs(out_dsd, x_dsd, .{.async = true});
+    }
+}
+
+task send_back() void{
+    const out_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = back_send_color, .extent = len,
+        .output_queue = back_send_color_oq
+    });
+    
+    if(pe_id>start_point){
+        if(exit_state ==1){
+            @fmovs(out_dsd, back_sup_dsd, .{.async= true, .activate = exit_task_id});
+        }else{
+            @fmovs(out_dsd, back_sup_dsd, .{.async= true, .activate = perform_task});
+        }
+    }else{
+        @fmovs(out_dsd, back_sup_dsd, .{.async= true});
+    }
+    
+}
+
+var num_recv: i16 =0;
+var back_num_recv: i16 =0;
+
+//attualmente solo da sinistra a destra
+task receive(x_in: f32) void{
+    back_sup[num_recv] = x_in;
+
+    num_recv += 1;
+    if(num_recv == len){
+        num_recv = 0;
+        if(pe_id ==(lunghezza_pe-1)){
+            //@activate(exit_task_id);
+            if(operation == 0){
+                //lo lascio nel buffer per essere rinviato e allo stesso tempo lo copio
+                @fmovs(x_dsd, back_sup_dsd);
+            }else if(operation ==1){
+                @fadds(back_sup_dsd, x_dsd, back_sup_dsd);
+            }
+            @activate(back_send_task_id);
+        }else if(pe_id==start_point){
+            @fmovs(x_dsd, back_sup_dsd);
+            if(exit_state ==1){
+                @activate(exit_task_id);
+            }else{
+                @activate(perform_task);
+            }
+        }else{
+            if(operation == 0){
+                @fmovs(x_dsd, back_sup_dsd);
+            }else if(operation ==1){
+                @fadds(x_dsd, x_dsd, back_sup_dsd);
+            }
+            @activate(send_task_id);
+        }
+    }    
+}
+
+task back_receive(x_in: f32) void{
+    back_sup[back_num_recv] = x_in;
+
+    back_num_recv +=1;
+    if(back_num_recv == len){
+        back_num_recv = 0;
+        if(pe_id !=0){
+            @activate(back_send_task_id);
+        }else{
+            //sono arrivato all'inizio quindi salvo il valore nella variabile corretta
+            if(operation == 0){
+                @fmovs(x_dsd, back_sup_dsd);
+            }else if(operation ==1){
+                @fadds(x_dsd, x_dsd, back_sup_dsd);
+            }
+            @activate(send_task_id);
+        }
+    }
+}
+
+fn coll(starting_point: i16, coll_operation: i16, task_to_perform: local_task_id, exit: i16) void{
+    start_point = starting_point;
+    operation = coll_operation;
+
+    perform_task = task_to_perform;
+    exit_state = exit;
+
+    if(pe_id == start_point){
+        @activate(send_task_id);
+    }
+}
+
+fn allreduce(starting_point: i16) void{
+    coll(starting_point, 1, op_finita_task_id, 0);
+    //sincornizazione tramite op_finita
+}
+
+task broadcast() void{
+    //@activate(exit_task_id);
+    //fino qui va tutto bene
+    coll(2, 0, null, 1);
+}
+
+fn compute() void{
+    allreduce(2);
+    //coll(2, 1, null ,1);
+}
+
+task exit_task() void{
+    sys_mod.unblock_cmd_stream();
+}
+
+comptime{
+    //per far leggere l'output
+    @bind_local_task(exit_task, exit_task_id);
+    //segnali che permettono l'invio
+    @bind_local_task(send, send_task_id);
+    @bind_local_task(send_back, back_send_task_id);
+
+    //modulabile
+    @bind_local_task(broadcast, op_finita_task_id);
+
+    //azioni da effettuare al ricevimento dei dati
+    @bind_data_task(receive, recv_task_id);
+    @bind_data_task(back_receive, back_recv_task_id);
+
+    @export_symbol(x_ptr, "x");
+    @export_symbol(compute);
+}
+
+

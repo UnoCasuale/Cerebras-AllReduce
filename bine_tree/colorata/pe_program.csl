@@ -1,0 +1,205 @@
+//parametri per la mem copy
+param memcpy_params : comptime_struct;
+//parametri per le collettive
+param c2d_params: comptime_struct;
+//libreria per le operazioni matematiche
+const math = @import_module("<math>");
+//libreria che mi permette di mandare messaggi di controllo
+const ctrl = @import_module("<control>");
+
+//dimensione dell'array su cui fare la reduce
+param len : i32;
+//dimensione del layout
+param dim_lay : i32;
+//idendificatore del core
+param pe_id: i32;
+
+//iterazione
+var i: i32;
+//prossimo mittente di sinistra
+var c0: i32;
+//prossimo mittente di destra
+var c1: i32;
+//dimenzione della parte
+var p: i32;
+//radice
+var root: i32;
+//indica se ha gia inviato quindi inoltra e basta
+var finito: i32;
+
+//colori per la comunicazione
+param sinistra_color : color;
+param destra_color : color;
+
+//code associate ai colori
+const recv_lx_color_iq = @get_input_queue(0);
+const send_lx_color_oq = @get_output_queue(1);
+const recv_rx_color_iq = @get_input_queue(2);
+const send_rx_color_oq = @get_output_queue(3);
+
+const exit_task_id: local_task_id = @get_local_task_id(9);
+
+const completed_task_id: local_task_id = @get_local_task_id(10);
+
+//task id
+
+//data task id
+const recv_rx_task_id : data_task_id = @get_data_task_id(sinistra_color);
+const recv_lx_task_id : data_task_id = @get_data_task_id(destra_color);
+
+//modulo per la comunicazione di colletive due dimenzionali
+const mpi_x = @import_module("<collectives_2d/pe>", .{ .dim_params = c2d_params.x });
+
+//modulo per la memcpy
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+
+//varibili su cui fare la reduce
+var x: [len]f32;
+var sup_lx: [len]f32;
+var sup_rx: [len]f32;
+
+//definisco un DSD per accedere alla variabile su cui fare la reduce
+var x_dsd = @get_dsd(mem1d_dsd, .{.base_address = &x, .extent = len});
+var sup_lx_dsd = @get_dsd(mem1d_dsd, .{.base_address = &sup_lx, .extent = len});
+var sup_rx_dsd = @get_dsd(mem1d_dsd, .{.base_address = &sup_rx, .extent = len});
+
+//puntatore per la comunicazione con l'host
+var x_ptr: [*]f32 = &x;
+
+var num_recv_lx: i32 = 0;
+var num_recv_rx: i32 = 0;
+
+//recive lx
+task recv_lx(x_in: f32) void{
+    sup_lx[num_recv_lx] = x_in;
+    num_recv_lx +=1;
+
+    if(num_recv_lx ==len){
+        num_recv_lx =0;
+        @fadds(x_dsd, x_dsd, sup_lx_dsd);
+        passo_task();
+        //@activate(exit_task_id);
+    }
+}
+
+//recive rx
+task recv_rx(x_in: f32) void{
+    sup_rx[num_recv_rx] = x_in;
+    num_recv_rx +=1;
+
+    if(num_recv_rx ==len){
+        num_recv_rx =0;
+        @fadds(x_dsd, x_dsd, sup_rx_dsd);
+        passo_task();
+    }
+}
+
+//send lx
+fn send_lx() void{
+    cambio();
+    const out_lx_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = sinistra_color, .extent = len,
+        .output_queue = send_lx_color_oq
+    });
+
+    @fmovs(out_lx_dsd, x_dsd, .{.async = true, .activate = completed_task_id});
+}
+
+//send rx
+fn send_rx() void{
+    cambio();
+    const out_rx_dsd = @get_dsd(fabout_dsd, .{
+        .fabric_color = destra_color, .extent = len,
+        .output_queue = send_rx_color_oq
+    });
+
+    @fmovs(out_rx_dsd, x_dsd, .{.async = true, .activate = completed_task_id});
+}
+
+fn compute() void{
+    reduce();
+    //@activate(exit_task_id);
+    //if(pe_id == 0){
+        //send_rx();
+    //}
+}
+
+fn reduce() void{
+    i = 0;
+    c0 = 0;
+    c1 = 3;
+    p = 4;
+    finito = 0;
+    root = 0;
+    var pow: i32 = @as(i32,math.log(@as(f32,dim_lay))/math.log(@as(f32,2)));
+    for(@range(i32, pow+1)) |i|{
+        root = root*2 + (i%2);
+    }
+    passo_task();
+}
+
+fn passo_task() void{
+    if(p == dim_lay*4){
+        @activate(completed_task_id);
+    }
+    if(pe_id%p == c0){
+        send_rx();
+    }else if(pe_id%p ==  c1){
+        send_lx();
+    }
+    next_step();
+}
+
+fn next_step() void{
+    i += 1;
+    c0 = 2 * c0 + i % 2;
+    c1 = 2 * c1 + (i + 1) % 2;
+    p *= 2;
+}
+
+fn cambio() void{
+    if(finito == 0){
+        const rx_ctrl_dsd = @get_dsd(fabout_dsd, .{
+            .extent = 1,
+            .fabric_color = destra_color,
+            .control = true,
+            .output_queue = send_rx_color_oq
+        });
+
+        const lx_ctrl_dsd = @get_dsd(fabout_dsd, .{
+            .extent = 1,
+            .fabric_color = sinistra_color,
+            .control = true,
+            .output_queue = send_lx_color_oq
+        });
+
+        const switch_adv_pld = ctrl.encode_single_payload(ctrl.opcode.SWITCH_ADV, true, {}, 0);
+
+        @mov32(rx_ctrl_dsd, switch_adv_pld);
+        @mov32(lx_ctrl_dsd, switch_adv_pld);
+    }
+}
+
+task completed() void{
+    mpi_x.init();
+    var recv_buf = @ptrcast([*]u32, &x);
+    mpi_x.broadcast(@as(u16, root), recv_buf, len, exit_task_id);
+}
+
+task exit_task() void{
+    sys_mod.unblock_cmd_stream();
+}
+
+comptime{
+    @bind_local_task(exit_task, exit_task_id);
+
+    //local
+    @bind_local_task(completed, completed_task_id);
+
+    //data
+    @bind_data_task(recv_lx, recv_lx_task_id);
+    @bind_data_task(recv_rx, recv_rx_task_id);
+
+    @export_symbol(x_ptr, "x");
+    @export_symbol(compute);
+}

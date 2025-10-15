@@ -1,0 +1,41 @@
+//definisce la lunghezza dell'array da condividere
+param len: i16;
+//definisco la grandezza del layout
+param width: i16 = 8;
+param height: i16 = 1;
+
+const c2d_x_0: color = @get_color(0);
+const c2d_x_1: color = @get_color(1);
+
+const c2d_x_entrypt_0 : local_task_id = @get_local_task_id(10);
+const c2d_x_entrypt_1 : local_task_id = @get_local_task_id(11);
+
+const c2d = @import_module("<collectives_2d/params>");
+
+//definisco la grandezza del layout per la memcopy
+const memcpy = @import_module("<memcpy/get_params>", .{
+    .width = width,
+    .height = height,
+});
+
+layout{
+    //le coordinate sono espresse colonna-riga
+    @set_rectangle(width, height);
+
+    for(@range(i16, width)) |i|{
+        const params = c2d.get_params(i, 1, .{
+            .x_colors      = .{ c2d_x_0,   c2d_x_1 },
+            .x_entrypoints = .{ c2d_x_entrypt_0, c2d_x_entrypt_1 },
+        });
+        @set_tile_code(i, 0, "pe_program.csl", .{
+            .memcpy_params = memcpy.get_params(i),
+            .c2d_params = params,
+            .pe_id = i,
+            .dim_lay = width, 
+            .len = len,
+        });
+    }
+
+    @export_name("x", [*]f32, true);
+    @export_name("compute", fn()void);
+}
